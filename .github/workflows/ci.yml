@@ -1,0 +1,11 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libgtest-dev
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+      - run: ./build/tinylsm_tests
+      - run: ./build/crashtest /tmp/crashdb 200

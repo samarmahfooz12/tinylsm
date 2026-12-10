@@ -45,10 +45,13 @@ struct Engine {
   virtual std::string Extra() { return ""; }
 };
 
+int g_bloom_bits = 10;
+
 struct TinyEngine : Engine {
   std::unique_ptr<tinylsm::DB> db;
   explicit TinyEngine(const std::string& dir) {
     tinylsm::Options o;  // defaults: 4 MB memtable, 2 MB files, 10-bit bloom, 8 MB block cache
+    o.bloom_bits_per_key = g_bloom_bits;
     auto s = tinylsm::DB::Open(o, dir, &db);
     if (!s.ok()) std::fprintf(stderr, "open: %s\n", s.ToString().c_str()), std::exit(1);
   }
@@ -76,7 +79,7 @@ struct TinyEngine : Engine {
 #ifdef HAVE_LEVELDB
 struct LevelEngine : Engine {
   leveldb::DB* db = nullptr;
-  const leveldb::FilterPolicy* filter = leveldb::NewBloomFilterPolicy(10);
+  const leveldb::FilterPolicy* filter = g_bloom_bits ? leveldb::NewBloomFilterPolicy(g_bloom_bits) : nullptr;
   leveldb::Cache* cache = leveldb::NewLRUCache(8 << 20);
   explicit LevelEngine(const std::string& dir) {
     leveldb::Options o;  // matched to TinyLSM's defaults
@@ -180,6 +183,7 @@ int main(int argc, char** argv) {
     if (auto v = val("--engine="); !v.empty()) engine = v;
     if (auto v = val("--num="); !v.empty()) num = std::stoull(v);
     if (auto v = val("--value_size="); !v.empty()) value_size = std::stoul(v);
+    if (auto v = val("--bloom_bits="); !v.empty()) g_bloom_bits = std::stoi(v);
     if (auto v = val("--dir="); !v.empty()) dir = v;
   }
   fs::remove_all(dir);
@@ -209,26 +213,34 @@ int main(int argc, char** argv) {
 
   uint64_t found = 0;
   std::string out;
-  report("fillrandom", num, Timed(num, [&](uint64_t i) { db->Put(Key(perm[i] * 2), value); }));  // even keys only
+  Result r;
+  r = Timed(num, [&](uint64_t i) { db->Put(Key(perm[i] * 2), value); });  // even keys only
+  report("fillrandom", num, r);
   db->Settle();
-  report("readrandom", num, Timed(num, [&](uint64_t) { found += db->Get(Key((rng() % num) * 2), &out); }), found);
+  r = Timed(num, [&](uint64_t) { found += db->Get(Key((rng() % num) * 2), &out); });
+  report("readrandom", num, r, found);
   found = 0;
-  report("readmissing", num, Timed(num, [&](uint64_t) { found += db->Get(Key((rng() % num) * 2 + 1), &out); }), found);
+  r = Timed(num, [&](uint64_t) { found += db->Get(Key((rng() % num) * 2 + 1), &out); });
+  report("readmissing", num, r, found);
 
   Zipfian z(num, 7);
-  report("ycsb_a", num, Timed(num, [&](uint64_t) {
-           uint64_t k = z.Next() * 2;
-           if (rng() % 2) db->Put(Key(k), value);
-           else db->Get(Key(k), &out);
-         }));
-  report("ycsb_b", num, Timed(num, [&](uint64_t) {
-           uint64_t k = z.Next() * 2;
-           if (rng() % 20 == 0) db->Put(Key(k), value);
-           else db->Get(Key(k), &out);
-         }));
+  r = Timed(num, [&](uint64_t) {
+    uint64_t k = z.Next() * 2;
+    if (rng() % 2) db->Put(Key(k), value);
+    else db->Get(Key(k), &out);
+  });
+  report("ycsb_a", num, r);
+  r = Timed(num, [&](uint64_t) {
+    uint64_t k = z.Next() * 2;
+    if (rng() % 20 == 0) db->Put(Key(k), value);
+    else db->Get(Key(k), &out);
+  });
+  report("ycsb_b", num, r);
   found = 0;
-  report("ycsb_c", num, Timed(num, [&](uint64_t) { found += db->Get(Key(z.Next() * 2), &out); }), found);
+  r = Timed(num, [&](uint64_t) { found += db->Get(Key(z.Next() * 2), &out); });
+  report("ycsb_c", num, r, found);
   uint64_t scans = std::max<uint64_t>(1, num / 100);
-  report("scan100", scans, Timed(scans, [&](uint64_t) { db->Scan(Key((rng() % num) * 2), 100); }));
+  r = Timed(scans, [&](uint64_t) { db->Scan(Key((rng() % num) * 2), 100); });
+  report("scan100", scans, r);
   return 0;
 }
